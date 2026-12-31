@@ -10,7 +10,8 @@ type Profile = { id: string; phone: string; name: string; role: 'user' | 'admin'
 type Group = { id: number; name: string; descr: string; img: string }
 type Product = {
   id: number; group_id: number; name: string; price: number; descr: string;
-  field_label: string; img: string; pinned: boolean; rating: number; reviews: number;
+  field_label: string; img: string; pinned: boolean; active: boolean;
+  rating: number; reviews: number;
 }
 type Voucher = { id: number; code: string; disc: number; group_id: number | null }
 type Banner = { id: number; title: string; url: string; type: 'image' | 'video' }
@@ -205,7 +206,6 @@ export default function Home() {
     })
   }, [user])
 
-  /* kalau role berubah jadi non-admin dan lagi di screen admin, balik ke shop */
   useEffect(() => {
     if (screen === 'admin' && profile?.role !== 'admin') setScreen('shop')
   }, [profile, screen])
@@ -274,7 +274,6 @@ export default function Home() {
 
   useEffect(() => { setPayForm(payment); setLogoForm(logoUrl) }, [payment, logoUrl])
 
-  /* close menu kalau klik di luar */
   useEffect(() => {
     if (!menuOpen) return
     const h = () => setMenuOpen(false)
@@ -306,13 +305,20 @@ export default function Home() {
     if (audioRef.current) { audioRef.current.pause(); setMusicPlaying(false) }
   }
 
-  /* ===== FILTER ===== */
-  const filteredProducts = products.filter(p => {
-    if (activeGroup !== 'all' && p.group_id !== activeGroup) return false
-    const gr = groups.find(g => g.id === p.group_id)
-    const hay = (p.name + ' ' + (gr?.name || '') + ' ' + (p.descr || '')).toLowerCase()
-    return hay.includes(search.toLowerCase())
-  })
+  /* ===== FILTER (hanya produk aktif, pinned di atas) ===== */
+  const filteredProducts = products
+    .filter(p => p.active !== false)
+    .filter(p => {
+      if (activeGroup !== 'all' && p.group_id !== activeGroup) return false
+      const gr = groups.find(g => g.id === p.group_id)
+      const hay = (p.name + ' ' + (gr?.name || '') + ' ' + (p.descr || '')).toLowerCase()
+      return hay.includes(search.toLowerCase())
+    })
+    .sort((a, b) => {
+      if (a.pinned && !b.pinned) return -1
+      if (!a.pinned && b.pinned) return 1
+      return a.id - b.id
+    })
 
   /* ===== CHECKOUT ===== */
   const openCheckout = (p: Product) => {
@@ -364,12 +370,24 @@ export default function Home() {
     const { error } = await supabase.from('products').insert({
       group_id: parseInt(spForm.group_id), name: spForm.name,
       price: parseInt(spForm.price), descr: spForm.descr,
-      field_label: spForm.field_label || 'ID', img: spForm.img
+      field_label: spForm.field_label || 'ID', img: spForm.img,
+      pinned: false, active: true
     })
     if (error) { toast(error.message); return }
     setSpForm({ group_id: '', name: '', price: '', descr: '', field_label: 'ID', img: '' }); toast('Produk ditambahkan')
   }
   const delSub = async (id: number) => { await supabase.from('products').delete().eq('id', id); toast('Produk dihapus') }
+
+  const togglePin = async (p: Product) => {
+    const { error } = await supabase.from('products').update({ pinned: !p.pinned }).eq('id', p.id)
+    if (error) { toast(error.message); return }
+    toast(p.pinned ? 'Pin dilepas' : 'Produk di-pin')
+  }
+  const toggleActive = async (p: Product) => {
+    const { error } = await supabase.from('products').update({ active: !p.active }).eq('id', p.id)
+    if (error) { toast(error.message); return }
+    toast(p.active ? 'Produk dinonaktifkan' : 'Produk diaktifkan')
+  }
 
   const saveVoucher = async () => {
     if (!vcForm.code || !vcForm.disc) { toast('Lengkapi voucher'); return }
@@ -472,7 +490,6 @@ export default function Home() {
               🔔{bellCount > 0 && <div className="dot">{bellCount}</div>}
             </div>
 
-            {/* ... menu (titik tiga) — khusus admin */}
             {isAdmin && (
               <div style={{ position: 'relative' }}>
                 <button
@@ -494,10 +511,7 @@ export default function Home() {
                     }}
                   >
                     <button
-                      onClick={() => {
-                        setMenuOpen(false)
-                        setScreen(showAdmin ? 'shop' : 'admin')
-                      }}
+                      onClick={() => { setMenuOpen(false); setScreen(showAdmin ? 'shop' : 'admin') }}
                       style={{
                         width: '100%', textAlign: 'left', padding: '10px 12px',
                         background: 'transparent', border: 'none', color: 'var(--txt)',
@@ -518,7 +532,7 @@ export default function Home() {
           </div>
         </div>
 
-        {/* ===== SHOP VIEW (guest, user, admin juga bisa) ===== */}
+        {/* ===== SHOP VIEW ===== */}
         {!showAdmin && (
           <div id="userView" className="fade-in">
             <div className="hero">
@@ -678,10 +692,26 @@ export default function Home() {
                       {subs.map(s => (
                         <div className="list-item" key={s.id}>
                           <div>
-                            <div><strong>{s.name}</strong> — Rp {fmt(s.price)} {s.pinned && <span className="tag">PINNED</span>}</div>
+                            <div>
+                              <strong>{s.name}</strong> — Rp {fmt(s.price)}{' '}
+                              {s.pinned && <span className="tag">PINNED</span>}{' '}
+                              {!s.active && <span className="tag danger">OFF</span>}
+                            </div>
                             <div className="meta">{s.descr} • Field: {s.field_label || 'ID'}</div>
                           </div>
-                          <button className="btn sm danger" onClick={() => delSub(s.id)}>Hapus</button>
+                          <div className="actions">
+                            <button
+                              className={`btn sm ${s.pinned ? '' : 'ghost'}`}
+                              onClick={() => togglePin(s)}
+                              title={s.pinned ? 'Lepas pin' : 'Pin produk'}
+                            >📌</button>
+                            <button
+                              className={`btn sm ${s.active ? 'ok' : 'ghost'}`}
+                              onClick={() => toggleActive(s)}
+                              title={s.active ? 'Nonaktifkan' : 'Aktifkan'}
+                            >{s.active ? 'ON' : 'OFF'}</button>
+                            <button className="btn sm danger" onClick={() => delSub(s.id)}>Hapus</button>
+                          </div>
                         </div>
                       ))}
                     </div>
