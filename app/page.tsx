@@ -143,6 +143,7 @@ export default function Home() {
   const [authChecked, setAuthChecked] = useState(false)
   const [screen, setScreen] = useState<'shop' | 'admin'>('shop')
   const [menuOpen, setMenuOpen] = useState(false)
+  const [openGroupId, setOpenGroupId] = useState<number | null>(null)
 
   const [groups, setGroups] = useState<Group[]>([])
   const [products, setProducts] = useState<Product[]>([])
@@ -155,7 +156,6 @@ export default function Home() {
 
   const [toastMsg, setToastMsg] = useState('')
   const [search, setSearch] = useState('')
-  const [activeGroup, setActiveGroup] = useState<'all' | number>('all')
   const [bannerIdx, setBannerIdx] = useState(0)
   const [adminTab, setAdminTab] = useState('products')
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -173,6 +173,9 @@ export default function Home() {
   const [logoForm, setLogoForm] = useState('')
   const [admins, setAdmins] = useState<Profile[]>([])
 
+  const [editing, setEditing] = useState<Product | null>(null)
+  const [editForm, setEditForm] = useState({ name: '', price: '', descr: '', field_label: '', img: '' })
+
   const [coOpen, setCoOpen] = useState(false)
   const [coStep, setCoStep] = useState<1 | 2 | 3>(1)
   const [coProduct, setCoProduct] = useState<Product | null>(null)
@@ -181,6 +184,7 @@ export default function Home() {
   const [coVoucherMsg, setCoVoucherMsg] = useState('')
   const [coVoucherValid, setCoVoucherValid] = useState<Voucher | null>(null)
   const [coProof, setCoProof] = useState('')
+  const [coUploading, setCoUploading] = useState(false)
 
   const [verifyOrder, setVerifyOrder] = useState<Order | null>(null)
   const [verifyStatus, setVerifyStatus] = useState<'acc' | 'dec'>('acc')
@@ -301,30 +305,34 @@ export default function Home() {
 
   const logout = async () => {
     await supabase.auth.signOut()
-    setDrawerOpen(false); setProfile(null); setScreen('shop')
+    setDrawerOpen(false); setProfile(null); setScreen('shop'); setOpenGroupId(null)
     if (audioRef.current) { audioRef.current.pause(); setMusicPlaying(false) }
   }
 
-  /* ===== FILTER (hanya produk aktif, pinned di atas) ===== */
-  const filteredProducts = products
-    .filter(p => p.active !== false)
-    .filter(p => {
-      if (activeGroup !== 'all' && p.group_id !== activeGroup) return false
-      const gr = groups.find(g => g.id === p.group_id)
-      const hay = (p.name + ' ' + (gr?.name || '') + ' ' + (p.descr || '')).toLowerCase()
-      return hay.includes(search.toLowerCase())
-    })
-    .sort((a, b) => {
-      if (a.pinned && !b.pinned) return -1
-      if (!a.pinned && b.pinned) return 1
-      return a.id - b.id
-    })
+  /* ===== FILTER ===== */
+  const filteredGroups = groups.filter(g => {
+    if (!search) return true
+    const grProds = products.filter(p => p.group_id === g.id)
+    const hay = (g.name + ' ' + g.descr + ' ' + grProds.map(p => p.name).join(' ')).toLowerCase()
+    return hay.includes(search.toLowerCase())
+  })
+
+  const groupProducts = openGroupId
+    ? products
+        .filter(p => p.group_id === openGroupId)
+        .sort((a, b) => {
+          if (a.pinned && !b.pinned) return -1
+          if (!a.pinned && b.pinned) return 1
+          return a.id - b.id
+        })
+    : []
 
   /* ===== CHECKOUT ===== */
   const openCheckout = (p: Product) => {
+    if (!p.active) { toast('Produk sedang OFF'); return }
     if (!user) { setAuthOpen(true); toast('Login dulu untuk beli'); return }
     setCoProduct(p); setCoGameId(''); setCoVoucher(''); setCoVoucherMsg('');
-    setCoVoucherValid(null); setCoStep(1); setCoOpen(true)
+    setCoVoucherValid(null); setCoStep(1); setCoProof(''); setCoOpen(true)
   }
   const applyVoucher = (code: string) => {
     setCoVoucher(code)
@@ -343,9 +351,22 @@ export default function Home() {
     if (!payment.qrUrl) { toast('Admin belum mengatur QR pembayaran'); return }
     setCoStep(2)
   }
+
+  const uploadProof = async (file: File) => {
+    setCoUploading(true)
+    const ext = file.name.split('.').pop() || 'jpg'
+    const path = `proof-${profile?.id || 'guest'}-${Date.now()}.${ext}`
+    const { error } = await supabase.storage.from('uploads').upload(path, file, { upsert: true })
+    if (error) { toast('Upload gagal: ' + error.message); setCoUploading(false); return }
+    const { data } = supabase.storage.from('uploads').getPublicUrl(path)
+    setCoProof(data.publicUrl)
+    toast('Foto terunggah')
+    setCoUploading(false)
+  }
+
   const submitProof = async () => {
     if (!coProduct || !profile) return
-    if (!coProof.trim()) { toast('Masukkan link bukti bayar'); return }
+    if (!coProof.trim()) { toast('Upload bukti bayar dulu'); return }
     const { error } = await supabase.from('orders').insert({
       user_id: profile.id, product_id: coProduct.id,
       product_name: coProduct.name, field_label: coProduct.field_label,
@@ -386,7 +407,28 @@ export default function Home() {
   const toggleActive = async (p: Product) => {
     const { error } = await supabase.from('products').update({ active: !p.active }).eq('id', p.id)
     if (error) { toast(error.message); return }
-    toast(p.active ? 'Produk dinonaktifkan' : 'Produk diaktifkan')
+    toast(p.active ? 'Produk OFF' : 'Produk ON')
+  }
+
+  const openEdit = (p: Product) => {
+    setEditing(p)
+    setEditForm({
+      name: p.name, price: String(p.price), descr: p.descr,
+      field_label: p.field_label || 'ID', img: p.img
+    })
+  }
+  const saveEdit = async () => {
+    if (!editing) return
+    if (!editForm.name.trim() || !editForm.price) { toast('Nama & harga wajib'); return }
+    const { error } = await supabase.from('products').update({
+      name: editForm.name.trim(),
+      price: parseInt(editForm.price),
+      descr: editForm.descr,
+      field_label: editForm.field_label || 'ID',
+      img: editForm.img
+    }).eq('id', editing.id)
+    if (error) { toast(error.message); return }
+    setEditing(null); toast('Produk diupdate')
   }
 
   const saveVoucher = async () => {
@@ -472,7 +514,6 @@ export default function Home() {
       <Fireworks />
 
       <div className="app">
-        {/* topbar */}
         <div className="topbar">
           <div className="tb-left">
             <button className="tb-menu" onClick={() => setDrawerOpen(true)}>☰</button>
@@ -535,79 +576,130 @@ export default function Home() {
         {/* ===== SHOP VIEW ===== */}
         {!showAdmin && (
           <div id="userView" className="fade-in">
-            <div className="hero">
-              <div className="hero-box">
-                <div className="hero-track" style={{ transform: `translateX(-${bannerIdx * 100}%)` }}>
-                  {banners.length === 0
-                    ? <div className="hero-slide"><div className="empty">Belum ada banner</div></div>
-                    : banners.map(b => (
-                      <div className="hero-slide" key={b.id}>
-                        {b.type === 'video'
-                          ? <video src={b.url} autoPlay muted loop playsInline />
-                          : <img src={b.url} alt="banner" />}
-                        {b.title && <div className="cap">{b.title}</div>}
-                      </div>
+            {!openGroupId && (
+              <>
+                <div className="hero">
+                  <div className="hero-box">
+                    <div className="hero-track" style={{ transform: `translateX(-${bannerIdx * 100}%)` }}>
+                      {banners.length === 0
+                        ? <div className="hero-slide"><div className="empty">Belum ada banner</div></div>
+                        : banners.map(b => (
+                          <div className="hero-slide" key={b.id}>
+                            {b.type === 'video'
+                              ? <video src={b.url} autoPlay muted loop playsInline />
+                              : <img src={b.url} alt="banner" />}
+                            {b.title && <div className="cap">{b.title}</div>}
+                          </div>
+                        ))}
+                    </div>
+                    <button className="hero-arrow prev" onClick={() => banners.length > 1 && setBannerIdx((bannerIdx - 1 + banners.length) % banners.length)}>‹</button>
+                    <button className="hero-arrow next" onClick={() => banners.length > 1 && setBannerIdx((bannerIdx + 1) % banners.length)}>›</button>
+                  </div>
+                  <div className="hero-dots">
+                    {banners.map((_, i) => (
+                      <span key={i} className={i === bannerIdx ? 'active' : ''} onClick={() => setBannerIdx(i)} />
                     ))}
+                  </div>
                 </div>
-                <button className="hero-arrow prev" onClick={() => banners.length > 1 && setBannerIdx((bannerIdx - 1 + banners.length) % banners.length)}>‹</button>
-                <button className="hero-arrow next" onClick={() => banners.length > 1 && setBannerIdx((bannerIdx + 1) % banners.length)}>›</button>
-              </div>
-              <div className="hero-dots">
-                {banners.map((_, i) => (
-                  <span key={i} className={i === bannerIdx ? 'active' : ''} onClick={() => setBannerIdx(i)} />
-                ))}
-              </div>
-            </div>
 
-            <div className="tokocard">
-              <div className="bg-icon">🛒</div>
-              <div className="tk-head">
-                <div className="tk-icon">🛒</div>
-                <div><h2>Toko</h2><p>Katalog top up game & produk digital</p></div>
-              </div>
-              <div className="tk-count"><b>{filteredProducts.length}</b> PRODUK</div>
-            </div>
+                <div className="tokocard">
+                  <div className="bg-icon">🛒</div>
+                  <div className="tk-head">
+                    <div className="tk-icon">🛒</div>
+                    <div><h2>Toko</h2><p>Pilih kategori game / layanan</p></div>
+                  </div>
+                  <div className="tk-count"><b>{filteredGroups.length}</b> KATEGORI</div>
+                </div>
 
-            <div className="chips">
-              <button className={`chip ${activeGroup === 'all' ? 'active' : ''}`} onClick={() => setActiveGroup('all')}>▦ Semua</button>
-              {groups.map(g => (
-                <button key={g.id} className={`chip ${activeGroup === g.id ? 'active' : ''}`} onClick={() => setActiveGroup(g.id)}>🎮 {g.name}</button>
-              ))}
-            </div>
+                <div className="search-wrap" style={{ marginTop: 14 }}>
+                  <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Cari kategori / produk..." />
+                </div>
 
-            <div className="search-wrap">
-              <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Cari produk... (Free Fire, 100 DM)" />
-            </div>
+                <div className="sec-title">Pilih Kategori</div>
+                <div className="prod-grid">
+                  {filteredGroups.length === 0 && (
+                    <div className="empty-note" style={{ gridColumn: '1/-1' }}>Kategori tidak ditemukan</div>
+                  )}
+                  {filteredGroups.map(g => {
+                    const total = products.filter(p => p.group_id === g.id).length
+                    const activeCount = products.filter(p => p.group_id === g.id && p.active).length
+                    return (
+                      <div className="pcard" key={g.id} onClick={() => setOpenGroupId(g.id)}>
+                        {g.img
+                          ? <img className="pimg" src={g.img} alt={g.name} />
+                          : <div className="pimg-ph">No Image</div>}
+                        <div className="pbody">
+                          <div className="ptag">KATEGORI</div>
+                          <div className="pname">{g.name}</div>
+                          <div className="pdesc">{g.descr}</div>
+                          <div className="pprice" style={{ fontSize: '.82rem', color: 'var(--blue3)' }}>
+                            {total} produk {activeCount !== total ? `(${activeCount} ON)` : ''}
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </>
+            )}
 
-            <div className="prod-grid">
-              {filteredProducts.length === 0 && (
-                <div className="empty-note" style={{ gridColumn: '1/-1' }}>Produk tidak ditemukan</div>
-              )}
-              {filteredProducts.map(p => {
-                const gr = groups.find(g => g.id === p.group_id)
-                return (
-                  <div className="pcard" key={p.id} onClick={() => openCheckout(p)}>
-                    {p.pinned && <div className="badge-pin">PINNED</div>}
-                    {p.img
-                      ? <img className="pimg" src={p.img} alt={p.name} />
-                      : <div className="pimg-ph">No Image</div>}
-                    <div className="pbody">
-                      <div className="ptag">{gr?.name || ''} ✓</div>
-                      <div className="pname">{p.name}</div>
-                      <div className="pdesc">{p.descr}</div>
-                      <div className="prating"><span className="star">★</span>{Number(p.rating).toFixed(1)} ({p.reviews}) Ulasan</div>
-                      <div className="pprice">Rp {fmt(p.price)}</div>
-                      <div className="pactions">
-                        <button className="btn-buy" onClick={e => { e.stopPropagation(); openCheckout(p) }}>🛒 Beli</button>
-                        <button className="btn-dl" onClick={e => { e.stopPropagation(); toast('Info produk: ' + p.name) }}>ℹ</button>
+            {openGroupId && (
+              <div className="fade-in">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 16px 4px' }}>
+                  <button className="btn sm ghost" onClick={() => setOpenGroupId(null)}>← Kembali</button>
+                  <div className="tb-name" style={{ fontSize: '.86rem', textAlign: 'right' }}>
+                    {groups.find(g => g.id === openGroupId)?.name}
+                    <span>{groupProducts.length} PRODUK</span>
+                  </div>
+                </div>
+
+                <div className="prod-grid" style={{ paddingTop: 12 }}>
+                  {groupProducts.length === 0 && (
+                    <div className="empty-note" style={{ gridColumn: '1/-1' }}>Belum ada produk di kategori ini</div>
+                  )}
+                  {groupProducts.map(p => (
+                    <div
+                      className="pcard"
+                      key={p.id}
+                      onClick={() => p.active && openCheckout(p)}
+                      style={{ opacity: p.active ? 1 : .55 }}
+                    >
+                      {p.pinned && <div className="badge-pin">PINNED</div>}
+                      {!p.active && (
+                        <div style={{
+                          position: 'absolute', top: 10, left: 10, zIndex: 2,
+                          background: 'rgba(255,92,122,.85)', color: '#fff',
+                          fontSize: '.58rem', fontWeight: 800, padding: '3px 9px',
+                          borderRadius: 999, letterSpacing: '.06em', textTransform: 'uppercase',
+                          border: '1px solid rgba(255,255,255,.4)'
+                        }}>STATUS: OFF</div>
+                      )}
+                      {p.img
+                        ? <img className="pimg" src={p.img} alt={p.name} />
+                        : <div className="pimg-ph">No Image</div>}
+                      <div className="pbody">
+                        <div className="ptag">{p.active ? 'STATUS: ON' : 'STATUS: OFF'}</div>
+                        <div className="pname">{p.name}</div>
+                        <div className="pdesc">{p.descr}</div>
+                        <div className="prating"><span className="star">★</span>{Number(p.rating).toFixed(1)} ({p.reviews}) Ulasan</div>
+                        <div className="pprice">Rp {fmt(p.price)}</div>
+                        <div className="pactions">
+                          <button
+                            className="btn-buy"
+                            disabled={!p.active}
+                            onClick={e => { e.stopPropagation(); openCheckout(p) }}
+                            style={{ opacity: p.active ? 1 : .5, cursor: p.active ? 'pointer' : 'not-allowed' }}
+                          >🛒 {p.active ? 'Beli' : 'OFF'}</button>
+                          <button className="btn-dl" onClick={e => { e.stopPropagation(); toast('Info produk: ' + p.name) }}>ℹ</button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                )
-              })}
-            </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
-            {user && profile?.role === 'user' && (
+            {user && profile?.role === 'user' && !openGroupId && (
               <>
                 <div className="sec-title">Kotak Pesan</div>
                 <div style={{ padding: '0 16px 20px' }}>
@@ -700,16 +792,9 @@ export default function Home() {
                             <div className="meta">{s.descr} • Field: {s.field_label || 'ID'}</div>
                           </div>
                           <div className="actions">
-                            <button
-                              className={`btn sm ${s.pinned ? '' : 'ghost'}`}
-                              onClick={() => togglePin(s)}
-                              title={s.pinned ? 'Lepas pin' : 'Pin produk'}
-                            >📌</button>
-                            <button
-                              className={`btn sm ${s.active ? 'ok' : 'ghost'}`}
-                              onClick={() => toggleActive(s)}
-                              title={s.active ? 'Nonaktifkan' : 'Aktifkan'}
-                            >{s.active ? 'ON' : 'OFF'}</button>
+                            <button className="btn sm ghost" onClick={() => openEdit(s)} title="Edit">✏️</button>
+                            <button className={`btn sm ${s.pinned ? '' : 'ghost'}`} onClick={() => togglePin(s)} title="Pin">📌</button>
+                            <button className={`btn sm ${s.active ? 'ok' : 'ghost'}`} onClick={() => toggleActive(s)} title="Aktif/Nonaktif">{s.active ? 'ON' : 'OFF'}</button>
                             <button className="btn sm danger" onClick={() => delSub(s.id)}>Hapus</button>
                           </div>
                         </div>
@@ -912,6 +997,30 @@ export default function Home() {
         />
       )}
 
+      {/* ===== EDIT PRODUK MODAL ===== */}
+      {editing && (
+        <div className="modal-bg show" onClick={() => setEditing(null)}>
+          <div className="modal" onClick={e => e.stopPropagation()}>
+            <h2>Edit Produk</h2>
+            <p className="sub">{editing.name}</p>
+            <div className="field"><label>Nama Produk</label>
+              <input value={editForm.name} onChange={e => setEditForm({ ...editForm, name: e.target.value })} /></div>
+            <div className="field"><label>Harga (Rp)</label>
+              <input type="number" value={editForm.price} onChange={e => setEditForm({ ...editForm, price: e.target.value })} /></div>
+            <div className="field"><label>Keterangan</label>
+              <textarea rows={2} value={editForm.descr} onChange={e => setEditForm({ ...editForm, descr: e.target.value })} /></div>
+            <div className="field"><label>Label Input ID</label>
+              <input value={editForm.field_label} onChange={e => setEditForm({ ...editForm, field_label: e.target.value })} /></div>
+            <div className="field"><label>URL Foto</label>
+              <input value={editForm.img} onChange={e => setEditForm({ ...editForm, img: e.target.value })} /></div>
+            <div className="row">
+              <button className="btn ghost" onClick={() => setEditing(null)}>Batal</button>
+              <button className="btn ok" onClick={saveEdit}>Simpan</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ===== CHECKOUT MODAL ===== */}
       {coOpen && coProduct && (
         <div className="modal-bg show" onClick={() => setCoOpen(false)}>
@@ -951,11 +1060,30 @@ export default function Home() {
                   {payment.num && <><br />Nomor: <b style={{ color: 'var(--blue3)' }}>{payment.num}</b></>}
                 </div>
                 <div className="total-box"><div className="lbl">Total Bayar</div><div className="val">Rp {fmt(coFinalPrice)}</div></div>
-                <div className="field"><label>Link Bukti Bayar</label>
-                  <input value={coProof} onChange={e => setCoProof(e.target.value)} placeholder="https://... (link foto struk)" /></div>
+
+                <div className="field">
+                  <label>Upload Bukti Bayar</label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={e => { const f = e.target.files?.[0]; if (f) uploadProof(f) }}
+                    style={{
+                      padding: 10, background: 'rgba(5,8,15,.8)',
+                      border: '1px solid var(--line)', borderRadius: 11,
+                      color: 'var(--txt)', fontSize: '.85rem', width: '100%'
+                    }}
+                  />
+                  {coUploading && <div style={{ fontSize: '.72rem', marginTop: 6, color: 'var(--muted)' }}>Mengunggah...</div>}
+                  {coProof && (
+                    <div style={{ marginTop: 10, textAlign: 'center' }}>
+                      <img src={coProof} alt="bukti" style={{ maxWidth: '100%', maxHeight: 180, borderRadius: 10, border: '1px solid var(--line2)' }} />
+                    </div>
+                  )}
+                </div>
+
                 <div className="row">
                   <button className="btn ghost" onClick={() => setCoStep(1)}>← Kembali</button>
-                  <button className="btn ok" onClick={submitProof}>Kirim Bukti</button>
+                  <button className="btn ok" onClick={submitProof} disabled={coUploading}>Kirim Bukti</button>
                 </div>
               </>
             )}
@@ -977,6 +1105,13 @@ export default function Home() {
           <div className="modal" style={{ maxWidth: 400 }} onClick={e => e.stopPropagation()}>
             <h2>Verifikasi Pesanan</h2>
             <p className="sub">{verifyOrder.product_name} — ID: {verifyOrder.game_id}</p>
+            {verifyOrder.proof_url && (
+              <div style={{ textAlign: 'center', marginBottom: 12 }}>
+                <a href={verifyOrder.proof_url} target="_blank" rel="noreferrer">
+                  <img src={verifyOrder.proof_url} alt="bukti" style={{ maxWidth: '100%', maxHeight: 180, borderRadius: 10, border: '1px solid var(--line2)' }} />
+                </a>
+              </div>
+            )}
             <div className="field"><label>Status</label>
               <select value={verifyStatus} onChange={e => setVerifyStatus(e.target.value as any)}>
                 <option value="acc">✅ ACC (Setujui)</option>
