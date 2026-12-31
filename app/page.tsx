@@ -165,6 +165,9 @@ export default function Home() {
 
   const [grForm, setGrForm] = useState({ name: '', descr: '', img: '' })
   const [spForm, setSpForm] = useState({ group_id: '', name: '', price: '', descr: '', field_label: 'ID', img: '' })
+  const [batchForm, setBatchForm] = useState({
+    group_id: '', names: '', prices: '', descr: '', field_label: 'UID', img: ''
+  })
   const [vcForm, setVcForm] = useState({ code: '', disc: '', group_id: '' })
   const [bnForm, setBnForm] = useState({ title: '', url: '', type: 'image' as 'image' | 'video' })
   const [payForm, setPayForm] = useState({ qrUrl: '', bank: '', num: '' })
@@ -398,6 +401,36 @@ export default function Home() {
     setSpForm({ group_id: '', name: '', price: '', descr: '', field_label: 'ID', img: '' }); toast('Produk ditambahkan')
   }
   const delSub = async (id: number) => { await supabase.from('products').delete().eq('id', id); toast('Produk dihapus') }
+
+  const saveBatch = async () => {
+    const gid = parseInt(batchForm.group_id)
+    if (!gid) { toast('Pilih kelompok dulu'); return }
+    const names = batchForm.names.split('\n').map(x => x.trim()).filter(Boolean)
+    if (names.length === 0) { toast('Isi minimal 1 nama produk'); return }
+    const prices = batchForm.prices.split('\n').map(x => x.trim()).filter(Boolean)
+    let rows
+    if (prices.length === 1 && names.length > 1) {
+      const p = parseInt(prices[0])
+      if (!p || p <= 0) { toast('Harga tidak valid'); return }
+      rows = names.map(n => ({
+        group_id: gid, name: n, price: p,
+        descr: batchForm.descr, field_label: batchForm.field_label || 'UID',
+        img: batchForm.img, pinned: false, active: true
+      }))
+    } else if (prices.length === names.length) {
+      rows = names.map((n, i) => ({
+        group_id: gid, name: n, price: parseInt(prices[i]) || 0,
+        descr: batchForm.descr, field_label: batchForm.field_label || 'UID',
+        img: batchForm.img, pinned: false, active: true
+      }))
+    } else {
+      toast('Jumlah baris harga harus 1 atau sama dengan jumlah nama'); return
+    }
+    const { error } = await supabase.from('products').insert(rows)
+    if (error) { toast(error.message); return }
+    setBatchForm({ group_id: '', names: '', prices: '', descr: '', field_label: 'UID', img: '' })
+    toast(`${rows.length} produk ditambahkan`)
+  }
 
   const togglePin = async (p: Product) => {
     const { error } = await supabase.from('products').update({ pinned: !p.pinned }).eq('id', p.id)
@@ -751,8 +784,37 @@ export default function Home() {
                   <div className="field"><label>URL Foto</label><input value={grForm.img} onChange={e => setGrForm({ ...grForm, img: e.target.value })} placeholder="https://..." /></div>
                   <button className="btn sm" onClick={saveGroup}>+ Tambah Kelompok</button>
                 </div>
+
                 <div className="card">
-                  <h3>Tambah Produk</h3>
+                  <h3>⚡ Tambah Produk Cepat (Batch)</h3>
+                  <p style={{ fontSize: '.76rem', color: 'var(--muted)', marginBottom: 12 }}>
+                    Satu form → banyak produk sekaligus. Logo & keterangan dipakai untuk semua.
+                  </p>
+                  <div className="field"><label>Kelompok</label>
+                    <select value={batchForm.group_id} onChange={e => setBatchForm({ ...batchForm, group_id: e.target.value })}>
+                      <option value="">— pilih kelompok —</option>
+                      {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+                    </select>
+                  </div>
+                  <div className="field"><label>Nama Produk (satu per baris)</label>
+                    <textarea rows={4} value={batchForm.names} onChange={e => setBatchForm({ ...batchForm, names: e.target.value })}
+                      placeholder={'100 DM\n200 DM\n400 DM'} /></div>
+                  <div className="field"><label>Harga (satu per baris, atau 1 harga untuk semua)</label>
+                    <textarea rows={3} value={batchForm.prices} onChange={e => setBatchForm({ ...batchForm, prices: e.target.value })}
+                      placeholder={'10000\n19000\n35000\natau: 10000'} /></div>
+                  <div className="row">
+                    <div className="field"><label>Keterangan (1× untuk semua)</label>
+                      <input value={batchForm.descr} onChange={e => setBatchForm({ ...batchForm, descr: e.target.value })} placeholder="Murah meriah" /></div>
+                    <div className="field"><label>Label Input ID</label>
+                      <input value={batchForm.field_label} onChange={e => setBatchForm({ ...batchForm, field_label: e.target.value })} placeholder="UID / ID Game" /></div>
+                  </div>
+                  <div className="field"><label>URL Logo (1× untuk semua)</label>
+                    <input value={batchForm.img} onChange={e => setBatchForm({ ...batchForm, img: e.target.value })} placeholder="https://..." /></div>
+                  <button className="btn sm" onClick={saveBatch}>+ Tambah Batch</button>
+                </div>
+
+                <div className="card">
+                  <h3>Tambah Produk (satuan)</h3>
                   <div className="row">
                     <div className="field"><label>Kelompok</label>
                       <select value={spForm.group_id} onChange={e => setSpForm({ ...spForm, group_id: e.target.value })}>
@@ -770,6 +832,7 @@ export default function Home() {
                   <div className="field"><label>URL Foto</label><input value={spForm.img} onChange={e => setSpForm({ ...spForm, img: e.target.value })} placeholder="https://..." /></div>
                   <button className="btn sm" onClick={saveSub}>+ Tambah Produk</button>
                 </div>
+
                 <div className="sec-title" style={{ marginLeft: 0, marginRight: 0 }}>Daftar Kelompok & Produk</div>
                 {groups.length === 0 && <div className="empty-note">Belum ada kelompok</div>}
                 {groups.map(g => {
