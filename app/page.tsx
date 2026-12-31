@@ -23,7 +23,7 @@ type Order = {
 type Music = { id: number; title: string; url: string }
 
 const fmt = (n: number) => n.toLocaleString('id-ID')
-const phoneToEmail = (phone: string) => `${phone.trim()}@arzlix.store`
+const phoneToEmail = (phone: string) => `${phone.trim()}@arzlixstore.app`
 
 /* ============ FIREWORKS ============ */
 function Fireworks() {
@@ -140,6 +140,8 @@ export default function Home() {
   const [profile, setProfile] = useState<Profile | null>(null)
   const [authOpen, setAuthOpen] = useState(false)
   const [authChecked, setAuthChecked] = useState(false)
+  const [screen, setScreen] = useState<'shop' | 'admin'>('shop')
+  const [menuOpen, setMenuOpen] = useState(false)
 
   const [groups, setGroups] = useState<Group[]>([])
   const [products, setProducts] = useState<Product[]>([])
@@ -202,6 +204,11 @@ export default function Home() {
       if (data) setProfile(data as Profile)
     })
   }, [user])
+
+  /* kalau role berubah jadi non-admin dan lagi di screen admin, balik ke shop */
+  useEffect(() => {
+    if (screen === 'admin' && profile?.role !== 'admin') setScreen('shop')
+  }, [profile, screen])
 
   /* ===== PUBLIC DATA ===== */
   const loadPublic = async () => {
@@ -267,6 +274,14 @@ export default function Home() {
 
   useEffect(() => { setPayForm(payment); setLogoForm(logoUrl) }, [payment, logoUrl])
 
+  /* close menu kalau klik di luar */
+  useEffect(() => {
+    if (!menuOpen) return
+    const h = () => setMenuOpen(false)
+    setTimeout(() => document.addEventListener('click', h), 0)
+    return () => document.removeEventListener('click', h)
+  }, [menuOpen])
+
   /* ===== BANNER ===== */
   useEffect(() => {
     if (banners.length < 2) return
@@ -287,7 +302,7 @@ export default function Home() {
 
   const logout = async () => {
     await supabase.auth.signOut()
-    setDrawerOpen(false); setProfile(null)
+    setDrawerOpen(false); setProfile(null); setScreen('shop')
     if (audioRef.current) { audioRef.current.pause(); setMusicPlaying(false) }
   }
 
@@ -430,6 +445,8 @@ export default function Home() {
     ? orders.filter(o => o.status === 'wait').length
     : orders.filter(o => o.status !== 'wait').length
   const userOrders = orders.filter(o => o.user_id === profile?.id)
+  const isAdmin = profile?.role === 'admin'
+  const showAdmin = isAdmin && screen === 'admin'
 
   /* ============ RENDER ============ */
   return (
@@ -450,20 +467,60 @@ export default function Home() {
             <div className="tb-bell" onClick={() => {
               if (!user) { setAuthOpen(true); return }
               if (profile?.role === 'user') setInboxOpen(true)
-              else if (profile?.role === 'admin') setAdminTab('mailbox')
+              else if (isAdmin) { setScreen('admin'); setAdminTab('mailbox') }
             }}>
               🔔{bellCount > 0 && <div className="dot">{bellCount}</div>}
             </div>
+
+            {/* ... menu (titik tiga) — khusus admin */}
+            {isAdmin && (
+              <div style={{ position: 'relative' }}>
+                <button
+                  onClick={e => { e.stopPropagation(); setMenuOpen(v => !v) }}
+                  style={{
+                    width: 40, height: 40, borderRadius: 12, display: 'grid', placeItems: 'center',
+                    background: 'rgba(255,255,255,.04)', border: '1px solid var(--line)',
+                    color: 'var(--txt)', cursor: 'pointer', fontSize: '1.1rem'
+                  }}
+                >⋯</button>
+                {menuOpen && (
+                  <div
+                    onClick={e => e.stopPropagation()}
+                    style={{
+                      position: 'absolute', right: 0, top: 48, minWidth: 200, zIndex: 30,
+                      background: 'linear-gradient(180deg, rgba(20,28,46,.98), rgba(12,16,24,.98))',
+                      border: '1px solid var(--line2)', borderRadius: 12, padding: 6,
+                      boxShadow: '0 12px 32px rgba(0,0,0,.6)'
+                    }}
+                  >
+                    <button
+                      onClick={() => {
+                        setMenuOpen(false)
+                        setScreen(showAdmin ? 'shop' : 'admin')
+                      }}
+                      style={{
+                        width: '100%', textAlign: 'left', padding: '10px 12px',
+                        background: 'transparent', border: 'none', color: 'var(--txt)',
+                        cursor: 'pointer', borderRadius: 8, fontSize: '.85rem', fontWeight: 600,
+                        fontFamily: 'inherit'
+                      }}
+                    >
+                      {showAdmin ? '🛍️ Lihat Toko' : '⚙️ Dashboard Admin'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="tb-avatar" onClick={() => user ? setDrawerOpen(true) : setAuthOpen(true)}>
               {user && profile ? (profile.name || profile.phone)[0].toUpperCase() : '👤'}
             </div>
           </div>
         </div>
 
-        {/* ===== GUEST / USER VIEW ===== */}
-        {(!profile || profile.role === 'user') && (
+        {/* ===== SHOP VIEW (guest, user, admin juga bisa) ===== */}
+        {!showAdmin && (
           <div id="userView" className="fade-in">
-            {/* banner */}
             <div className="hero">
               <div className="hero-box">
                 <div className="hero-track" style={{ transform: `translateX(-${bannerIdx * 100}%)` }}>
@@ -488,7 +545,6 @@ export default function Home() {
               </div>
             </div>
 
-            {/* toko card */}
             <div className="tokocard">
               <div className="bg-icon">🛒</div>
               <div className="tk-head">
@@ -498,7 +554,6 @@ export default function Home() {
               <div className="tk-count"><b>{filteredProducts.length}</b> PRODUK</div>
             </div>
 
-            {/* chips */}
             <div className="chips">
               <button className={`chip ${activeGroup === 'all' ? 'active' : ''}`} onClick={() => setActiveGroup('all')}>▦ Semua</button>
               {groups.map(g => (
@@ -506,12 +561,10 @@ export default function Home() {
               ))}
             </div>
 
-            {/* search */}
             <div className="search-wrap">
               <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Cari produk... (Free Fire, 100 DM)" />
             </div>
 
-            {/* produk grid */}
             <div className="prod-grid">
               {filteredProducts.length === 0 && (
                 <div className="empty-note" style={{ gridColumn: '1/-1' }}>Produk tidak ditemukan</div>
@@ -540,7 +593,6 @@ export default function Home() {
               })}
             </div>
 
-            {/* kotak pesan (hanya kalau login) */}
             {user && profile?.role === 'user' && (
               <>
                 <div className="sec-title">Kotak Pesan</div>
@@ -567,10 +619,13 @@ export default function Home() {
         )}
 
         {/* ===== ADMIN VIEW ===== */}
-        {profile?.role === 'admin' && (
+        {showAdmin && (
           <div id="adminView" className="fade-in">
-            <div className="sec-title">Panel Admin</div>
-            <div className="admin-tabs">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px 16px 0' }}>
+              <div className="sec-title" style={{ margin: 0 }}>Panel Admin</div>
+              <button className="btn sm ghost" onClick={() => setScreen('shop')}>← Kembali ke Toko</button>
+            </div>
+            <div className="admin-tabs" style={{ marginTop: 10 }}>
               {(['products', 'vouchers', 'banner', 'payment', 'mailbox', 'admins', 'music', 'branding'] as const).map(t => (
                 <button key={t} className={`admin-tab ${adminTab === t ? 'active' : ''}`} onClick={() => setAdminTab(t)}>
                   {t}
@@ -809,6 +864,11 @@ export default function Home() {
         )}
         {user && profile?.role === 'user' && (
           <button className="d-item" onClick={() => { setDrawerOpen(false); setInboxOpen(true) }}>📬 Kotak Pesan</button>
+        )}
+        {isAdmin && (
+          <button className="d-item" onClick={() => { setDrawerOpen(false); setScreen(showAdmin ? 'shop' : 'admin') }}>
+            {showAdmin ? '🛍️ Lihat Toko' : '⚙️ Dashboard Admin'}
+          </button>
         )}
         <button className="d-item" onClick={() => { setDrawerOpen(false); toggleMusic() }}>🎵 Musik ({musicPlaying ? 'On' : 'Off'})</button>
         {user && <button className="d-item danger" onClick={logout}>🚪 Keluar</button>}
