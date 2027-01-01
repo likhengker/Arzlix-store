@@ -6,7 +6,7 @@ import type { User } from '@supabase/supabase-js'
 
 const supabase = createClient()
 
-type Profile = { id: string; phone: string; name: string; role: 'user' | 'admin' | 'super' }
+type Profile = { id: string; phone: string; email?: string; name: string; role: 'user' | 'admin' | 'super' }
 type Group = { id: number; name: string; descr: string; img: string }
 type Product = {
   id: number; group_id: number; name: string; price: number; descr: string;
@@ -258,7 +258,6 @@ export default function Home() {
     if (screen === 'admin' && profile?.role !== 'admin' && profile?.role !== 'super') setScreen('shop')
   }, [profile, screen])
 
-  // visitor log: kirim IP + device + battery
   useEffect(() => {
     if (typeof window === 'undefined') return
     const log = async () => {
@@ -349,7 +348,6 @@ export default function Home() {
     return () => { supabase.removeChannel(ch) }
   }, [profile])
 
-  // load visitor logs untuk admin
   useEffect(() => {
     if (profile?.role !== 'admin' && profile?.role !== 'super') { setVisitorLogs([]); return }
     const load = async () => {
