@@ -6,12 +6,12 @@ import type { User } from '@supabase/supabase-js'
 
 const supabase = createClient()
 
-type Profile = { id: string; phone: string; name: string; role: 'user' | 'admin' }
+type Profile = { id: string; phone: string; name: string; role: 'user' | 'admin' | 'super' }
 type Group = { id: number; name: string; descr: string; img: string }
 type Product = {
   id: number; group_id: number; name: string; price: number; descr: string;
   field_label: string; img: string; pinned: boolean; active: boolean;
-  rating: number; reviews: number;
+  is_key: boolean; rating: number; reviews: number;
 }
 type Voucher = { id: number; code: string; disc: number; group_id: number | null }
 type Banner = { id: number; title: string; url: string; type: 'image' | 'video' }
@@ -19,14 +19,14 @@ type Order = {
   id: number; user_id: string; product_id: number | null; product_name: string;
   field_label: string; game_id: string; total: number; voucher_code: string | null;
   proof_url: string; status: 'wait' | 'acc' | 'dec'; admin_note: string;
-  created_at: string;
+  created_at: string; delivered_key: string | null;
 }
 type Music = { id: number; title: string; url: string }
+type ProductKey = { id: number; product_id: number; key_value: string; status: 'available' | 'used'; created_at: string }
+type VisitorLog = { id: number; ip: string; user_agent: string; device: string; path: string; user_id: string | null; battery: number | null; charging: boolean | null; created_at: string }
 
 const fmt = (n: number) => n.toLocaleString('id-ID')
-const phoneToEmail = (phone: string) => `${phone.trim()}@arzlixstore.app`
 
-/* ============ FIREWORKS ============ */
 function Fireworks() {
   const ref = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
@@ -65,34 +65,49 @@ function Fireworks() {
   return <canvas id="fireworks" ref={ref} />
 }
 
-/* ============ AUTH MODAL ============ */
 function AuthModal({ onClose, onSuccess }: { onClose: () => void; onSuccess: () => void }) {
-  const [mode, setMode] = useState<'login' | 'register'>('login')
-  const [id, setId] = useState('')
+  const [mode, setMode] = useState<'login' | 'register' | 'otp'>('login')
+  const [email, setEmail] = useState('')
   const [pw, setPw] = useState('')
   const [name, setName] = useState('')
+  const [otp, setOtp] = useState('')
   const [err, setErr] = useState('')
+  const [info, setInfo] = useState('')
   const [loading, setLoading] = useState(false)
 
   const submit = async () => {
-    setErr('')
-    if (!id || !pw) { setErr('Isi semua kolom'); return }
+    setErr(''); setInfo('')
+    if (!email || !pw) { setErr('Isi email & password'); return }
+    if (!email.includes('@')) { setErr('Format email tidak valid'); return }
     setLoading(true)
-    const email = phoneToEmail(id)
+
+    if (mode === 'login') {
+      const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password: pw })
+      if (error) { setErr(error.message); setLoading(false); return }
+      setLoading(false); onSuccess(); return
+    }
+
     if (mode === 'register') {
       const { error } = await supabase.auth.signUp({
-        email, password: pw,
-        options: { data: { name: name || id } }
+        email: email.trim(), password: pw,
+        options: { data: { name: name || email.split('@')[0] } }
       })
       if (error) { setErr(error.message); setLoading(false); return }
-      const { error: e2 } = await supabase.auth.signInWithPassword({ email, password: pw })
-      if (e2) { setErr(e2.message); setLoading(false); return }
-    } else {
-      const { error } = await supabase.auth.signInWithPassword({ email, password: pw })
-      if (error) { setErr(error.message); setLoading(false); return }
+      setLoading(false)
+      setMode('otp')
+      setInfo('Kode OTP sudah dikirim ke email kamu. Cek inbox / spam.')
+      return
     }
-    setLoading(false)
-    onSuccess()
+
+    if (mode === 'otp') {
+      const { error } = await supabase.auth.verifyOtp({
+        email: email.trim(), token: otp.trim(), type: 'signup'
+      })
+      if (error) { setErr(error.message); setLoading(false); return }
+      const { error: e2 } = await supabase.auth.signInWithPassword({ email: email.trim(), password: pw })
+      if (e2) { setErr(e2.message); setLoading(false); return }
+      setLoading(false); onSuccess(); return
+    }
   }
 
   return (
@@ -113,29 +128,52 @@ function AuthModal({ onClose, onSuccess }: { onClose: () => void; onSuccess: () 
             WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent'
           }}>ARZLIX STORE</div>
         </div>
-        <h2>{mode === 'register' ? 'Daftar' : 'Masuk'}</h2>
-        <p className="sub">{mode === 'register' ? 'Buat akun baru.' : 'Login ke akun kamu.'}</p>
-        <div className="field"><label>Nomor Telepon</label>
-          <input value={id} onChange={e => setId(e.target.value)} placeholder="08xxxxxxxxxx" /></div>
-        <div className="field"><label>Password</label>
-          <input type="password" value={pw} onChange={e => setPw(e.target.value)} placeholder="••••••••" /></div>
-        {mode === 'register' && (
-          <div className="field"><label>Nama</label>
-            <input value={name} onChange={e => setName(e.target.value)} placeholder="Nama kamu" /></div>
+
+        {mode !== 'otp' && (
+          <>
+            <h2>{mode === 'register' ? 'Daftar' : 'Masuk'}</h2>
+            <p className="sub">{mode === 'register' ? 'Buat akun baru pakai email.' : 'Login pakai email & password.'}</p>
+            <div className="field"><label>Email</label>
+              <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="email@contoh.com" /></div>
+            <div className="field"><label>Password</label>
+              <input type="password" value={pw} onChange={e => setPw(e.target.value)} placeholder="••••••••" /></div>
+            {mode === 'register' && (
+              <div className="field"><label>Nama</label>
+                <input value={name} onChange={e => setName(e.target.value)} placeholder="Nama kamu" /></div>
+            )}
+            <button className="btn block" onClick={submit} disabled={loading}>
+              {loading ? 'Memproses...' : (mode === 'register' ? 'Daftar' : 'Masuk')}
+            </button>
+            {err && <div className="err" style={{ display: 'block' }}>{err}</div>}
+            <a className="link-under" onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setErr('') }}>
+              {mode === 'login' ? 'Daftar di sini' : 'Sudah punya akun? Masuk'}
+            </a>
+          </>
         )}
-        <button className="btn block" onClick={submit} disabled={loading}>
-          {loading ? 'Memproses...' : (mode === 'register' ? 'Daftar' : 'Masuk')}
-        </button>
-        {err && <div className="err" style={{ display: 'block' }}>{err}</div>}
-        <a className="link-under" onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setErr('') }}>
-          {mode === 'login' ? 'Daftar di sini' : 'Sudah punya akun? Masuk'}
-        </a>
+
+        {mode === 'otp' && (
+          <>
+            <h2>Verifikasi Email</h2>
+            <p className="sub">Masukkan kode OTP yang dikirim ke <b style={{ color: 'var(--blue3)' }}>{email}</b></p>
+            {info && <div style={{ fontSize: '.78rem', color: 'var(--ok)', marginBottom: 12 }}>{info}</div>}
+            <div className="field"><label>Kode OTP (6 digit)</label>
+              <input value={otp} onChange={e => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="123456" maxLength={6} inputMode="numeric"
+                style={{ letterSpacing: '.4em', fontSize: '1.2rem', textAlign: 'center', fontWeight: 700 }} /></div>
+            <button className="btn block" onClick={submit} disabled={loading}>
+              {loading ? 'Memverifikasi...' : 'Verifikasi'}
+            </button>
+            {err && <div className="err" style={{ display: 'block' }}>{err}</div>}
+            <a className="link-under" onClick={() => { setMode('register'); setOtp(''); setErr('') }}>
+              Kirim ulang / ganti email
+            </a>
+          </>
+        )}
       </div>
     </div>
   )
 }
 
-/* ============ MAIN ============ */
 export default function Home() {
   const [user, setUser] = useState<User | null>(null)
   const [profile, setProfile] = useState<Profile | null>(null)
@@ -151,8 +189,11 @@ export default function Home() {
   const [banners, setBanners] = useState<Banner[]>([])
   const [orders, setOrders] = useState<Order[]>([])
   const [music, setMusic] = useState<Music[]>([])
+  const [keys, setKeys] = useState<ProductKey[]>([])
+  const [visitorLogs, setVisitorLogs] = useState<VisitorLog[]>([])
   const [payment, setPayment] = useState({ qrUrl: '', bank: '', num: '' })
   const [logoUrl, setLogoUrl] = useState('')
+  const [maintenance, setMaintenance] = useState({ enabled: false, message: 'Web dalam perbaikan' })
 
   const [toastMsg, setToastMsg] = useState('')
   const [search, setSearch] = useState('')
@@ -164,10 +205,8 @@ export default function Home() {
   const audioRef = useRef<HTMLAudioElement | null>(null)
 
   const [grForm, setGrForm] = useState({ name: '', descr: '', img: '' })
-  const [spForm, setSpForm] = useState({ group_id: '', name: '', price: '', descr: '', field_label: 'ID', img: '' })
-  const [batchForm, setBatchForm] = useState({
-    group_id: '', names: '', prices: '', descr: '', field_label: 'UID', img: ''
-  })
+  const [spForm, setSpForm] = useState({ group_id: '', name: '', price: '', descr: '', field_label: 'ID', img: '', is_key: false })
+  const [batchForm, setBatchForm] = useState({ group_id: '', names: '', prices: '', descr: '', field_label: 'UID', img: '', is_key: false })
   const [vcForm, setVcForm] = useState({ code: '', disc: '', group_id: '' })
   const [bnForm, setBnForm] = useState({ title: '', url: '', type: 'image' as 'image' | 'video' })
   const [payForm, setPayForm] = useState({ qrUrl: '', bank: '', num: '' })
@@ -193,9 +232,11 @@ export default function Home() {
   const [verifyStatus, setVerifyStatus] = useState<'acc' | 'dec'>('acc')
   const [verifyNote, setVerifyNote] = useState('')
 
+  const [keysProduct, setKeysProduct] = useState<Product | null>(null)
+  const [keysInput, setKeysInput] = useState('')
+
   const toast = (m: string) => { setToastMsg(m); setTimeout(() => setToastMsg(''), 1800) }
 
-  /* ===== AUTH INIT ===== */
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => {
       setUser(data.user); setAuthChecked(true)
@@ -214,29 +255,65 @@ export default function Home() {
   }, [user])
 
   useEffect(() => {
-    if (screen === 'admin' && profile?.role !== 'admin') setScreen('shop')
+    if (screen === 'admin' && profile?.role !== 'admin' && profile?.role !== 'super') setScreen('shop')
   }, [profile, screen])
 
-  /* ===== PUBLIC DATA ===== */
+  // visitor log: kirim IP + device + battery
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const log = async () => {
+      let battery: number | null = null
+      let charging: boolean | null = null
+      try {
+        // @ts-ignore
+        if (navigator.getBattery) {
+          // @ts-ignore
+          const b: any = await navigator.getBattery()
+          battery = b.level * 100
+          charging = b.charging
+        }
+      } catch {}
+      const device = [
+        navigator.platform || '',
+        `${window.screen.width}x${window.screen.height}`,
+        navigator.language || '',
+      ].filter(Boolean).join(' • ')
+
+      fetch('/api/log-visit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          device, path: location.pathname, battery, charging,
+          user_id: user?.id || null,
+        }),
+      }).catch(() => {})
+    }
+    log()
+  }, [user])
+
   const loadPublic = async () => {
-    const [g, p, v, b, m, s] = await Promise.all([
+    const [g, p, v, b, m, s, k] = await Promise.all([
       supabase.from('groups').select('*').order('sort_order').order('id'),
       supabase.from('products').select('*').order('id'),
       supabase.from('vouchers').select('*').order('id'),
       supabase.from('banners').select('*').order('sort_order').order('id'),
       supabase.from('music').select('*').order('id'),
       supabase.from('settings').select('*'),
+      supabase.from('product_keys').select('*').order('id'),
     ])
     setGroups((g.data || []) as Group[])
     setProducts((p.data || []) as Product[])
     setVouchers((v.data || []) as Voucher[])
     setBanners((b.data || []) as Banner[])
     setMusic((m.data || []) as Music[])
+    setKeys((k.data || []) as ProductKey[])
     const settings = s.data || []
     const pay = settings.find((x: any) => x.key === 'payment')?.value || {}
     const brand = settings.find((x: any) => x.key === 'branding')?.value || {}
+    const maint = settings.find((x: any) => x.key === 'maintenance')?.value || {}
     setPayment({ qrUrl: pay.qrUrl || '', bank: pay.bank || '', num: pay.num || '' })
     setLogoUrl(brand.logoUrl || '')
+    setMaintenance({ enabled: !!maint.enabled, message: maint.message || 'Web dalam perbaikan' })
   }
 
   useEffect(() => { loadPublic() }, [])
@@ -249,15 +326,15 @@ export default function Home() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'banners' }, loadPublic)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'music' }, loadPublic)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, loadPublic)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'product_keys' }, loadPublic)
       .subscribe()
     return () => { supabase.removeChannel(ch) }
   }, [])
 
-  /* ===== ORDERS ===== */
   useEffect(() => {
     if (!profile) { setOrders([]); return }
     const load = async () => {
-      if (profile.role === 'admin') {
+      if (profile.role === 'admin' || profile.role === 'super') {
         const { data } = await supabase.from('orders').select('*').order('created_at', { ascending: false })
         setOrders((data || []) as Order[])
       } else {
@@ -272,8 +349,22 @@ export default function Home() {
     return () => { supabase.removeChannel(ch) }
   }, [profile])
 
+  // load visitor logs untuk admin
   useEffect(() => {
-    if (profile?.role !== 'admin') return
+    if (profile?.role !== 'admin' && profile?.role !== 'super') { setVisitorLogs([]); return }
+    const load = async () => {
+      const { data } = await supabase.from('visitor_logs').select('*').order('created_at', { ascending: false }).limit(100)
+      setVisitorLogs((data || []) as VisitorLog[])
+    }
+    load()
+    const ch = supabase.channel('visitor-rt')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'visitor_logs' }, load)
+      .subscribe()
+    return () => { supabase.removeChannel(ch) }
+  }, [profile])
+
+  useEffect(() => {
+    if (profile?.role !== 'admin' && profile?.role !== 'super') return
     supabase.from('profiles').select('*').eq('role', 'admin').then(({ data }) => {
       setAdmins((data || []) as Profile[])
     })
@@ -288,14 +379,12 @@ export default function Home() {
     return () => document.removeEventListener('click', h)
   }, [menuOpen])
 
-  /* ===== BANNER ===== */
   useEffect(() => {
     if (banners.length < 2) return
     const t = setInterval(() => setBannerIdx(i => (i + 1) % banners.length), 5000)
     return () => clearInterval(t)
   }, [banners.length])
 
-  /* ===== MUSIC ===== */
   const toggleMusic = () => {
     if (music.length === 0) { toast('Belum ada lagu'); return }
     if (!audioRef.current) {
@@ -312,7 +401,6 @@ export default function Home() {
     if (audioRef.current) { audioRef.current.pause(); setMusicPlaying(false) }
   }
 
-  /* ===== FILTER ===== */
   const filteredGroups = groups.filter(g => {
     if (!search) return true
     const grProds = products.filter(p => p.group_id === g.id)
@@ -330,7 +418,6 @@ export default function Home() {
         })
     : []
 
-  /* ===== CHECKOUT ===== */
   const openCheckout = (p: Product) => {
     if (!p.active) { toast('Produk sedang OFF'); return }
     if (!user) { setAuthOpen(true); toast('Login dulu untuk beli'); return }
@@ -381,7 +468,6 @@ export default function Home() {
     setCoStep(3)
   }
 
-  /* ===== ADMIN CRUD ===== */
   const saveGroup = async () => {
     if (!grForm.name.trim()) { toast('Nama kelompok wajib'); return }
     const { error } = await supabase.from('groups').insert(grForm)
@@ -395,10 +481,10 @@ export default function Home() {
       group_id: parseInt(spForm.group_id), name: spForm.name,
       price: parseInt(spForm.price), descr: spForm.descr,
       field_label: spForm.field_label || 'ID', img: spForm.img,
-      pinned: false, active: true
+      pinned: false, active: true, is_key: spForm.is_key
     })
     if (error) { toast(error.message); return }
-    setSpForm({ group_id: '', name: '', price: '', descr: '', field_label: 'ID', img: '' }); toast('Produk ditambahkan')
+    setSpForm({ group_id: '', name: '', price: '', descr: '', field_label: 'ID', img: '', is_key: false }); toast('Produk ditambahkan')
   }
   const delSub = async (id: number) => { await supabase.from('products').delete().eq('id', id); toast('Produk dihapus') }
 
@@ -415,20 +501,20 @@ export default function Home() {
       rows = names.map(n => ({
         group_id: gid, name: n, price: p,
         descr: batchForm.descr, field_label: batchForm.field_label || 'UID',
-        img: batchForm.img, pinned: false, active: true
+        img: batchForm.img, pinned: false, active: true, is_key: batchForm.is_key
       }))
     } else if (prices.length === names.length) {
       rows = names.map((n, i) => ({
         group_id: gid, name: n, price: parseInt(prices[i]) || 0,
         descr: batchForm.descr, field_label: batchForm.field_label || 'UID',
-        img: batchForm.img, pinned: false, active: true
+        img: batchForm.img, pinned: false, active: true, is_key: batchForm.is_key
       }))
     } else {
       toast('Jumlah baris harga harus 1 atau sama dengan jumlah nama'); return
     }
     const { error } = await supabase.from('products').insert(rows)
     if (error) { toast(error.message); return }
-    setBatchForm({ group_id: '', names: '', prices: '', descr: '', field_label: 'UID', img: '' })
+    setBatchForm({ group_id: '', names: '', prices: '', descr: '', field_label: 'UID', img: '', is_key: false })
     toast(`${rows.length} produk ditambahkan`)
   }
 
@@ -464,6 +550,25 @@ export default function Home() {
     setEditing(null); toast('Produk diupdate')
   }
 
+  const openKeys = (p: Product) => {
+    setKeysProduct(p)
+    setKeysInput('')
+  }
+  const restockKeys = async () => {
+    if (!keysProduct) return
+    const lines = keysInput.split('\n').map(x => x.trim()).filter(Boolean)
+    if (lines.length === 0) { toast('Isi minimal 1 key'); return }
+    const rows = lines.map(k => ({
+      product_id: keysProduct.id, key_value: k, status: 'available' as const
+    }))
+    const { error } = await supabase.from('product_keys').insert(rows)
+    if (error) { toast(error.message); return }
+    setKeysInput(''); toast(`${rows.length} key ditambahkan`)
+  }
+  const delKey = async (id: number) => {
+    await supabase.from('product_keys').delete().eq('id', id); toast('Key dihapus')
+  }
+
   const saveVoucher = async () => {
     if (!vcForm.code || !vcForm.disc) { toast('Lengkapi voucher'); return }
     const { error } = await supabase.from('vouchers').insert({
@@ -493,6 +598,16 @@ export default function Home() {
     if (error) { toast(error.message); return }
     toast('Logo tersimpan')
   }
+  const saveMaintenance = async (enabled: boolean) => {
+    const { error } = await supabase.from('settings').upsert({
+      key: 'maintenance',
+      value: { enabled, message: maintenance.message },
+      updated_at: new Date().toISOString()
+    })
+    if (error) { toast(error.message); return }
+    setMaintenance({ ...maintenance, enabled })
+    toast(enabled ? 'Web dimaintenance' : 'Web aktif kembali')
+  }
   const addMusic = async () => {
     if (!msForm.title || !msForm.url) { toast('Lengkapi lagu'); return }
     const { error } = await supabase.from('music').insert(msForm)
@@ -503,9 +618,8 @@ export default function Home() {
 
   const saveAdmin = async () => {
     if (!adForm.username || !adForm.password) { toast('Lengkapi'); return }
-    const email = phoneToEmail(adForm.username)
     const { error } = await supabase.auth.signUp({
-      email, password: adForm.password,
+      email: adForm.username.trim(), password: adForm.password,
       options: { data: { name: adForm.name || adForm.username } }
     })
     if (error) { toast(error.message); return }
@@ -534,14 +648,25 @@ export default function Home() {
     return <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', color: '#5aa9ff' }}>Memuat...</div>
   }
 
-  const bellCount = profile?.role === 'admin'
+  const isSuper = profile?.role === 'super'
+  if (maintenance.enabled && !isSuper) {
+    return (
+      <div style={{ position: 'fixed', inset: 0, zIndex: 500, background: '#05060a', display: 'grid', placeItems: 'center', padding: 30, textAlign: 'center' }}>
+        <div style={{ maxWidth: 400 }}>
+          <h1 style={{ fontSize: '1.4rem', fontWeight: 800, letterSpacing: '.1em', textTransform: 'uppercase', background: 'linear-gradient(180deg,#fff,#5aa9ff)', WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent', marginBottom: 12 }}>{maintenance.message}</h1>
+          <p style={{ color: 'var(--muted)', fontSize: '.9rem', lineHeight: 1.6 }}>Silakan kembali beberapa saat lagi.</p>
+        </div>
+      </div>
+    )
+  }
+
+  const bellCount = profile?.role === 'admin' || profile?.role === 'super'
     ? orders.filter(o => o.status === 'wait').length
     : orders.filter(o => o.status !== 'wait').length
   const userOrders = orders.filter(o => o.user_id === profile?.id)
-  const isAdmin = profile?.role === 'admin'
+  const isAdmin = profile?.role === 'admin' || profile?.role === 'super'
   const showAdmin = isAdmin && screen === 'admin'
 
-  /* ============ RENDER ============ */
   return (
     <>
       <Fireworks />
@@ -553,7 +678,7 @@ export default function Home() {
             <div className="tb-logo">
               {logoUrl ? <img src={logoUrl} alt="logo" /> : <div className="fallback">A</div>}
             </div>
-            <div className="tb-name">ARZLIX STORE<span>TOP UP • FAST • AMAN</span></div>
+            <div className="tb-name">ARZLIX STORE</div>
           </div>
           <div className="tb-right">
             <div className="tb-bell" onClick={() => {
@@ -601,12 +726,11 @@ export default function Home() {
             )}
 
             <div className="tb-avatar" onClick={() => user ? setDrawerOpen(true) : setAuthOpen(true)}>
-              {user && profile ? (profile.name || profile.phone)[0].toUpperCase() : '👤'}
+              {user && profile ? (profile.name || profile.phone || 'U')[0].toUpperCase() : '👤'}
             </div>
           </div>
         </div>
 
-        {/* ===== SHOP VIEW ===== */}
         {!showAdmin && (
           <div id="userView" className="fade-in">
             {!openGroupId && (
@@ -711,7 +835,7 @@ export default function Home() {
                         ? <img className="pimg" src={p.img} alt={p.name} />
                         : <div className="pimg-ph">No Image</div>}
                       <div className="pbody">
-                        <div className="ptag">{p.active ? 'STATUS: ON' : 'STATUS: OFF'}</div>
+                        <div className="ptag">{p.is_key ? '🔑 KEY' : 'STATUS: ON'}</div>
                         <div className="pname">{p.name}</div>
                         <div className="pdesc">{p.descr}</div>
                         <div className="prating"><span className="star">★</span>{Number(p.rating).toFixed(1)} ({p.reviews}) Ulasan</div>
@@ -749,6 +873,9 @@ export default function Home() {
                         {new Date(o.created_at).toLocaleString('id-ID')} • {o.field_label}: {o.game_id}{o.voucher_code ? ' • Voucher: ' + o.voucher_code : ''}
                       </div>
                       {o.admin_note && <div className="note">💬 {o.admin_note}</div>}
+                      {o.delivered_key && (
+                        <div style={{ marginTop: 8, padding: '10px 12px', borderRadius: 10, background: 'rgba(43,127,255,.1)', border: '1px dashed var(--blue3)', fontFamily: 'monospace', fontSize: '.85rem', wordBreak: 'break-all', color: 'var(--blue3)' }}>🔑 {o.delivered_key}</div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -757,7 +884,6 @@ export default function Home() {
           </div>
         )}
 
-        {/* ===== ADMIN VIEW ===== */}
         {showAdmin && (
           <div id="adminView" className="fade-in">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px 16px 0' }}>
@@ -765,14 +891,13 @@ export default function Home() {
               <button className="btn sm ghost" onClick={() => setScreen('shop')}>← Kembali ke Toko</button>
             </div>
             <div className="admin-tabs" style={{ marginTop: 10 }}>
-              {(['products', 'vouchers', 'banner', 'payment', 'mailbox', 'admins', 'music', 'branding'] as const).map(t => (
+              {(['products', 'vouchers', 'banner', 'payment', 'mailbox', 'admins', 'music', 'branding', 'visitor', ...(isSuper ? ['super'] : [])] as string[]).map(t => (
                 <button key={t} className={`admin-tab ${adminTab === t ? 'active' : ''}`} onClick={() => setAdminTab(t)}>
                   {t}
                 </button>
               ))}
             </div>
 
-            {/* PRODUCTS */}
             {adminTab === 'products' && (
               <div className="admin-panel active">
                 <div className="card">
@@ -810,6 +935,10 @@ export default function Home() {
                   </div>
                   <div className="field"><label>URL Logo (1× untuk semua)</label>
                     <input value={batchForm.img} onChange={e => setBatchForm({ ...batchForm, img: e.target.value })} placeholder="https://..." /></div>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '.82rem', marginBottom: 12, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={batchForm.is_key} onChange={e => setBatchForm({ ...batchForm, is_key: e.target.checked })} style={{ width: 'auto' }} />
+                    🔑 Produk Key (stok key dari admin)
+                  </label>
                   <button className="btn sm" onClick={saveBatch}>+ Tambah Batch</button>
                 </div>
 
@@ -830,6 +959,10 @@ export default function Home() {
                     <div className="field"><label>Label Input ID</label><input value={spForm.field_label} onChange={e => setSpForm({ ...spForm, field_label: e.target.value })} placeholder="UID / ID Game" /></div>
                   </div>
                   <div className="field"><label>URL Foto</label><input value={spForm.img} onChange={e => setSpForm({ ...spForm, img: e.target.value })} placeholder="https://..." /></div>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '.82rem', marginBottom: 12, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={spForm.is_key} onChange={e => setSpForm({ ...spForm, is_key: e.target.checked })} style={{ width: 'auto' }} />
+                    🔑 Produk Key (stok key dari admin)
+                  </label>
                   <button className="btn sm" onClick={saveSub}>+ Tambah Produk</button>
                 </div>
 
@@ -844,31 +977,37 @@ export default function Home() {
                         <button className="btn sm danger" onClick={() => delGroup(g.id)}>Hapus</button>
                       </div>
                       {subs.length === 0 && <div className="empty-note">Belum ada produk</div>}
-                      {subs.map(s => (
-                        <div className="list-item" key={s.id}>
-                          <div>
+                      {subs.map(s => {
+                        const keyStock = keys.filter(k => k.product_id === s.id && k.status === 'available').length
+                        return (
+                          <div className="list-item" key={s.id}>
                             <div>
-                              <strong>{s.name}</strong> — Rp {fmt(s.price)}{' '}
-                              {s.pinned && <span className="tag">PINNED</span>}{' '}
-                              {!s.active && <span className="tag danger">OFF</span>}
+                              <div>
+                                <strong>{s.name}</strong> — Rp {fmt(s.price)}{' '}
+                                {s.pinned && <span className="tag">PINNED</span>}{' '}
+                                {!s.active && <span className="tag danger">OFF</span>}{' '}
+                                {s.is_key && <span className="tag ok">🔑 {keyStock}</span>}
+                              </div>
+                              <div className="meta">{s.descr} • Field: {s.field_label || 'ID'}</div>
                             </div>
-                            <div className="meta">{s.descr} • Field: {s.field_label || 'ID'}</div>
+                            <div className="actions">
+                              {s.is_key && (
+                                <button className="btn sm ghost" onClick={() => openKeys(s)} title="Kelola key">🔑</button>
+                              )}
+                              <button className="btn sm ghost" onClick={() => openEdit(s)} title="Edit">✏️</button>
+                              <button className={`btn sm ${s.pinned ? '' : 'ghost'}`} onClick={() => togglePin(s)} title="Pin">📌</button>
+                              <button className={`btn sm ${s.active ? 'ok' : 'ghost'}`} onClick={() => toggleActive(s)} title="Aktif/Nonaktif">{s.active ? 'ON' : 'OFF'}</button>
+                              <button className="btn sm danger" onClick={() => delSub(s.id)}>Hapus</button>
+                            </div>
                           </div>
-                          <div className="actions">
-                            <button className="btn sm ghost" onClick={() => openEdit(s)} title="Edit">✏️</button>
-                            <button className={`btn sm ${s.pinned ? '' : 'ghost'}`} onClick={() => togglePin(s)} title="Pin">📌</button>
-                            <button className={`btn sm ${s.active ? 'ok' : 'ghost'}`} onClick={() => toggleActive(s)} title="Aktif/Nonaktif">{s.active ? 'ON' : 'OFF'}</button>
-                            <button className="btn sm danger" onClick={() => delSub(s.id)}>Hapus</button>
-                          </div>
-                        </div>
-                      ))}
+                        )
+                      })}
                     </div>
                   )
                 })}
               </div>
             )}
 
-            {/* VOUCHERS */}
             {adminTab === 'vouchers' && (
               <div className="admin-panel active">
                 <div className="card">
@@ -899,7 +1038,6 @@ export default function Home() {
               </div>
             )}
 
-            {/* BANNERS */}
             {adminTab === 'banner' && (
               <div className="admin-panel active">
                 <div className="card">
@@ -924,7 +1062,6 @@ export default function Home() {
               </div>
             )}
 
-            {/* PAYMENT */}
             {adminTab === 'payment' && (
               <div className="admin-panel active">
                 <div className="card">
@@ -942,24 +1079,45 @@ export default function Home() {
               </div>
             )}
 
-            {/* MAILBOX */}
             {adminTab === 'mailbox' && (
               <div className="admin-panel active">
                 <div className="sec-title" style={{ marginLeft: 0, marginRight: 0, marginTop: 6 }}>Kotak Masuk Bukti Bayar</div>
                 {orders.length === 0 && <div className="empty-note">Belum ada bukti bayar</div>}
                 {orders.map(o => (
-                  <div className="list-item" key={o.id}>
-                    <div>
-                      <div><strong>{o.product_name}</strong> — Rp {fmt(o.total)}{' '}
+                  <div key={o.id} style={{
+                    background: 'linear-gradient(180deg, rgba(20,28,46,.9), rgba(12,16,24,.9))',
+                    border: `1px solid ${o.status === 'acc' ? 'rgba(52,211,153,.4)' : o.status === 'dec' ? 'rgba(255,92,122,.4)' : 'rgba(251,191,36,.35)'}`,
+                    borderRadius: 14, padding: 14, marginBottom: 10,
+                  }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <strong style={{ fontSize: '.92rem' }}>{o.product_name}</strong>
                         <span className={`tag ${o.status === 'acc' ? 'ok' : o.status === 'dec' ? 'danger' : 'warn'}`}>
                           {o.status === 'acc' ? 'ACC' : o.status === 'dec' ? 'DITOLAK' : 'MENUNGGU'}
                         </span>
                       </div>
-                      <div className="meta">{new Date(o.created_at).toLocaleString('id-ID')} • {o.field_label}: {o.game_id}{o.voucher_code ? ' • Voucher: ' + o.voucher_code : ''}</div>
-                      <div className="meta">Bukti: <a href={o.proof_url} target="_blank" style={{ color: 'var(--blue3)', textDecoration: 'underline' }}>{o.proof_url}</a></div>
-                      {o.admin_note && <div className="meta">Catatan: {o.admin_note}</div>}
+                      <div style={{ fontWeight: 800, color: 'var(--blue3)', fontSize: '.95rem' }}>Rp {fmt(o.total)}</div>
                     </div>
-                    <div className="actions">
+                    <div style={{ fontSize: '.74rem', color: 'var(--muted)', marginBottom: 8, lineHeight: 1.5 }}>
+                      {new Date(o.created_at).toLocaleString('id-ID')} • {o.field_label}: <b style={{ color: 'var(--txt)' }}>{o.game_id}</b>
+                      {o.voucher_code ? ` • Voucher: ${o.voucher_code}` : ''}
+                    </div>
+                    {o.proof_url && (
+                      <div style={{ marginBottom: 10 }}>
+                        <a href={o.proof_url} target="_blank" rel="noreferrer">
+                          <img src={o.proof_url} alt="bukti" style={{ maxWidth: '100%', maxHeight: 160, borderRadius: 10, border: '1px solid var(--line2)' }} />
+                        </a>
+                      </div>
+                    )}
+                    {o.delivered_key && (
+                      <div style={{ marginBottom: 10, padding: '8px 10px', borderRadius: 8, background: 'rgba(43,127,255,.1)', border: '1px dashed var(--blue3)', fontFamily: 'monospace', fontSize: '.78rem', color: 'var(--blue3)' }}>
+                        🔑 {o.delivered_key}
+                      </div>
+                    )}
+                    {o.admin_note && (
+                      <div style={{ marginBottom: 10, fontSize: '.78rem', color: 'var(--muted)', fontStyle: 'italic' }}>💬 {o.admin_note}</div>
+                    )}
+                    <div style={{ display: 'flex', gap: 8 }}>
                       <button className="btn sm" onClick={() => openVerify(o)}>Verifikasi</button>
                       <button className="btn sm danger" onClick={() => delOrder(o.id)}>Hapus</button>
                     </div>
@@ -968,13 +1126,12 @@ export default function Home() {
               </div>
             )}
 
-            {/* ADMINS */}
             {adminTab === 'admins' && (
               <div className="admin-panel active">
                 <div className="card">
                   <h3>Tambah Admin Baru</h3>
                   <div className="row">
-                    <div className="field"><label>Username</label><input value={adForm.username} onChange={e => setAdForm({ ...adForm, username: e.target.value })} placeholder="admin2" /></div>
+                    <div className="field"><label>Email</label><input value={adForm.username} onChange={e => setAdForm({ ...adForm, username: e.target.value })} placeholder="admin@contoh.com" /></div>
                     <div className="field"><label>Password</label><input type="password" value={adForm.password} onChange={e => setAdForm({ ...adForm, password: e.target.value })} placeholder="••••••••" /></div>
                   </div>
                   <div className="field"><label>Nama</label><input value={adForm.name} onChange={e => setAdForm({ ...adForm, name: e.target.value })} placeholder="Nama admin" /></div>
@@ -990,7 +1147,6 @@ export default function Home() {
               </div>
             )}
 
-            {/* MUSIC */}
             {adminTab === 'music' && (
               <div className="admin-panel active">
                 <div className="card">
@@ -1010,7 +1166,6 @@ export default function Home() {
               </div>
             )}
 
-            {/* BRANDING */}
             {adminTab === 'branding' && (
               <div className="admin-panel active">
                 <div className="card">
@@ -1020,20 +1175,68 @@ export default function Home() {
                 </div>
               </div>
             )}
+
+            {adminTab === 'visitor' && (
+              <div className="admin-panel active">
+                <div className="sec-title" style={{ marginLeft: 0, marginRight: 0, marginTop: 6 }}>Live Visitor Log</div>
+                <p style={{ fontSize: '.76rem', color: 'var(--muted)', padding: '0 0 12px', lineHeight: 1.5 }}>
+                  Log 100 kunjungan terakhir. IP diambil dari header request server, battery kalau user kasih izin.
+                </p>
+                {visitorLogs.length === 0 && <div className="empty-note">Belum ada log kunjungan</div>}
+                {visitorLogs.map(v => (
+                  <div key={v.id} style={{
+                    background: 'rgba(5,8,15,.55)', border: '1px solid var(--line)',
+                    borderRadius: 10, padding: '10px 12px', marginBottom: 8,
+                    fontFamily: 'monospace', fontSize: '.74rem'
+                  }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginBottom: 4 }}>
+                      <span style={{ color: 'var(--blue3)', fontWeight: 700 }}>{v.ip}</span>
+                      <span style={{ color: 'var(--muted)' }}>{new Date(v.created_at).toLocaleString('id-ID')}</span>
+                    </div>
+                    <div style={{ color: 'var(--txt)', marginBottom: 2 }}>{v.device || '-'}</div>
+                    <div style={{ color: 'var(--muted)', fontSize: '.68rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>UA: {v.user_agent || '-'}</div>
+                    {v.battery != null && (
+                      <div style={{ color: 'var(--muted)', fontSize: '.68rem', marginTop: 2 }}>
+                        Battery: {v.battery.toFixed(0)}% {v.charging ? '(charging)' : ''}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {adminTab === 'super' && isSuper && (
+              <div className="admin-panel active">
+                <div className="card">
+                  <h3>🚨 Maintenance Mode (Kill Switch)</h3>
+                  <p style={{ fontSize: '.78rem', color: 'var(--muted)', marginBottom: 12 }}>
+                    Kalau ON, semua user & admin biasa lihat halaman "dalam perbaikan". Cuma Super User yang bisa akses.
+                  </p>
+                  <div className="field"><label>Pesan Maintenance</label>
+                    <input value={maintenance.message} onChange={e => setMaintenance({ ...maintenance, message: e.target.value })} /></div>
+                  <button
+                    className={`btn sm ${maintenance.enabled ? 'danger' : 'ok'}`}
+                    onClick={() => saveMaintenance(!maintenance.enabled)}
+                  >{maintenance.enabled ? '❌ Matikan Maintenance (Aktifkan Web)' : '🚨 Aktifkan Maintenance'}</button>
+                  <div style={{ marginTop: 12, fontSize: '.76rem', color: 'var(--muted)' }}>
+                    Status: <b style={{ color: maintenance.enabled ? 'var(--danger)' : 'var(--ok)' }}>{maintenance.enabled ? 'ON — Web mati' : 'OFF — Web aktif'}</b>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
 
-      {/* ===== DRAWER ===== */}
       <div className={`drawer-bg ${drawerOpen ? 'show' : ''}`} onClick={() => setDrawerOpen(false)} />
       <div className={`drawer ${drawerOpen ? 'show' : ''}`}>
         <h3>Menu</h3>
         {user && profile && (
           <div className="d-user">
-            <div className="tb-avatar">{(profile.name || profile.phone)[0].toUpperCase()}</div>
+            <div className="tb-avatar">{(profile.name || profile.phone || 'U')[0].toUpperCase()}</div>
             <div>
               <div style={{ fontWeight: 700, fontSize: '.9rem' }}>{profile.name || profile.phone}</div>
-              <div style={{ fontSize: '.72rem', color: 'var(--muted)' }}>{profile.role}</div>
+              <div style={{ fontSize: '.72rem', color: 'var(--muted)' }}>{profile.role === 'super' ? 'owner' : profile.role}</div>
             </div>
           </div>
         )}
@@ -1052,7 +1255,6 @@ export default function Home() {
         {user && <button className="d-item danger" onClick={logout}>🚪 Keluar</button>}
       </div>
 
-      {/* ===== AUTH MODAL ===== */}
       {authOpen && (
         <AuthModal
           onClose={() => setAuthOpen(false)}
@@ -1060,7 +1262,6 @@ export default function Home() {
         />
       )}
 
-      {/* ===== EDIT PRODUK MODAL ===== */}
       {editing && (
         <div className="modal-bg show" onClick={() => setEditing(null)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
@@ -1084,7 +1285,38 @@ export default function Home() {
         </div>
       )}
 
-      {/* ===== CHECKOUT MODAL ===== */}
+      {keysProduct && (
+        <div className="modal-bg show" onClick={() => setKeysProduct(null)}>
+          <div className="modal" onClick={e => e.stopPropagation()}>
+            <h2>🔑 Kelola Key</h2>
+            <p className="sub">{keysProduct.name}</p>
+            <div className="field"><label>Tambah Key (satu per baris)</label>
+              <textarea rows={4} value={keysInput} onChange={e => setKeysInput(e.target.value)}
+                placeholder={'KEY-AAAA\nKEY-BBBB\nKEY-CCCC'} /></div>
+            <button className="btn sm" onClick={restockKeys}>+ Tambah Key</button>
+
+            <div className="sec-title" style={{ marginLeft: 0, marginRight: 0 }}>Stok Key</div>
+            {keys.filter(k => k.product_id === keysProduct.id).length === 0 && (
+              <div className="empty-note">Belum ada key</div>
+            )}
+            {keys.filter(k => k.product_id === keysProduct.id).map(k => (
+              <div className="list-item" key={k.id}>
+                <div>
+                  <div><strong style={{ fontFamily: 'monospace' }}>{k.key_value}</strong></div>
+                  <div className="meta">
+                    <span className={`tag ${k.status === 'used' ? 'warn' : 'ok'}`}>{k.status.toUpperCase()}</span>
+                  </div>
+                </div>
+                {k.status === 'available' && (
+                  <button className="btn sm danger" onClick={() => delKey(k.id)}>Hapus</button>
+                )}
+              </div>
+            ))}
+            <button className="btn block ghost" style={{ marginTop: 12 }} onClick={() => setKeysProduct(null)}>Tutup</button>
+          </div>
+        </div>
+      )}
+
       {coOpen && coProduct && (
         <div className="modal-bg show" onClick={() => setCoOpen(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
@@ -1162,7 +1394,6 @@ export default function Home() {
         </div>
       )}
 
-      {/* ===== VERIFY MODAL ===== */}
       {verifyOrder && (
         <div className="modal-bg show" onClick={() => setVerifyOrder(null)}>
           <div className="modal" style={{ maxWidth: 400 }} onClick={e => e.stopPropagation()}>
@@ -1192,7 +1423,6 @@ export default function Home() {
         </div>
       )}
 
-      {/* ===== INBOX MODAL ===== */}
       {inboxOpen && (
         <div className="modal-bg show" onClick={() => setInboxOpen(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
@@ -1211,6 +1441,9 @@ export default function Home() {
                   {new Date(o.created_at).toLocaleString('id-ID')} • {o.field_label}: {o.game_id}
                 </div>
                 {o.admin_note && <div className="note">💬 {o.admin_note}</div>}
+                {o.delivered_key && (
+                  <div style={{ marginTop: 8, padding: '10px 12px', borderRadius: 10, background: 'rgba(43,127,255,.1)', border: '1px dashed var(--blue3)', fontFamily: 'monospace', fontSize: '.85rem', wordBreak: 'break-all', color: 'var(--blue3)' }}>🔑 {o.delivered_key}</div>
+                )}
               </div>
             ))}
             <button className="btn block ghost" style={{ marginTop: 12 }} onClick={() => setInboxOpen(false)}>Tutup</button>
